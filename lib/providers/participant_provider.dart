@@ -1,11 +1,16 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import '../models/participant.dart';
+import '../services/api_client.dart';
+import '../services/api_endpoints.dart';
 import 'auth_provider.dart';
 
 class ParticipantProvider extends ChangeNotifier {
   AuthProvider? _auth;
+  late final AuthedHttpClient _api = AuthedHttpClient(
+    accessToken: () => _auth?.accessToken,
+    refresh: () async => (await _auth?.refresh()) ?? false,
+  );
   Map<String, List<WorkshopParticipant>> _workshopParticipants = {};
   bool _isLoading = false;
 
@@ -14,13 +19,11 @@ class ParticipantProvider extends ChangeNotifier {
   List<WorkshopParticipant> getParticipants(String workshopId) => _workshopParticipants[workshopId] ?? [];
   bool get isLoading => _isLoading;
 
-  String _baseUrl(String workshopId) => 'https://www.pramari.de/coach/api/v1/workshops/$workshopId/participants';
-
   void updateAuth(AuthProvider? auth) {
     _auth = auth;
   }
 
-  Future<void> fetchParticipants(String workshopId, {bool isRetry = false}) async {
+  Future<void> fetchParticipants(String workshopId) async {
     final token = _auth?.accessToken;
     if (token == null) return;
 
@@ -28,23 +31,11 @@ class ParticipantProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final response = await http.get(
-        Uri.parse('${_baseUrl(workshopId)}/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
+      final response = await _api.get(Api.coachV1('workshops/$workshopId/participants/'));
 
       if (response.statusCode == 200) {
-        final dynamic decodedData = jsonDecode(response.body);
-        final List<dynamic> data = (decodedData is Map) ? (decodedData["results"] ?? decodedData["items"] ?? []) : decodedData;
+        final List<dynamic> data = parseEnvelope(response.body);
         _workshopParticipants[workshopId] = data.map((item) => WorkshopParticipant.fromJson(item)).toList();
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await fetchParticipants(workshopId, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error fetching participants: $e');
@@ -55,21 +46,13 @@ class ParticipantProvider extends ChangeNotifier {
   }
 
   Future<bool> addParticipant(WorkshopParticipant participant) async {
-    return _addParticipantInternal(participant, isRetry: false);
-  }
-
-  Future<bool> _addParticipantInternal(WorkshopParticipant participant, {required bool isRetry}) async {
     final token = _auth?.accessToken;
     if (token == null) return false;
 
     try {
-      final response = await http.post(
-        Uri.parse('${_baseUrl(participant.workshop)}/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode(participant.toJson()..remove('id')),
+      final response = await _api.post(
+        Api.coachV1('workshops/${participant.workshop}/participants/'),
+        body: participant.toJson()..remove('id'),
       );
 
       if (response.statusCode == 201) {
@@ -77,11 +60,6 @@ class ParticipantProvider extends ChangeNotifier {
         _workshopParticipants[participant.workshop] = [...getParticipants(participant.workshop), newParticipant];
         notifyListeners();
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _addParticipantInternal(participant, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error adding participant: $e');
@@ -90,30 +68,16 @@ class ParticipantProvider extends ChangeNotifier {
   }
 
   Future<bool> deleteParticipant(String workshopId, String participantId) async {
-    return _deleteParticipantInternal(workshopId, participantId, isRetry: false);
-  }
-
-  Future<bool> _deleteParticipantInternal(String workshopId, String participantId, {required bool isRetry}) async {
     final token = _auth?.accessToken;
     if (token == null) return false;
 
     try {
-      final response = await http.delete(
-        Uri.parse('${_baseUrl(workshopId)}/$participantId/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-        },
-      );
+      final response = await _api.delete(Api.coachV1('workshops/$workshopId/participants/$participantId/'));
 
       if (response.statusCode == 204) {
         _workshopParticipants[workshopId]?.removeWhere((p) => p.id == participantId);
         notifyListeners();
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _deleteParticipantInternal(workshopId, participantId, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error deleting participant: $e');

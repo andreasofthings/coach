@@ -1,7 +1,8 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import '../models/contact.dart';
+import '../services/api_client.dart';
+import '../services/api_endpoints.dart';
 import 'auth_provider.dart';
 
 class SyncResult {
@@ -14,6 +15,10 @@ class SyncResult {
 
 class ContactProvider extends ChangeNotifier {
   AuthProvider? _auth;
+  late final AuthedHttpClient _api = AuthedHttpClient(
+    accessToken: () => _auth?.accessToken,
+    refresh: () async => (await _auth?.refresh()) ?? false,
+  );
   List<Contact> _contacts = [];
   bool _isLoading = false;
 
@@ -22,8 +27,6 @@ class ContactProvider extends ChangeNotifier {
   List<Contact> get contacts => _contacts;
   bool get isLoading => _isLoading;
 
-  String get _baseUrl => 'https://www.pramari.de/coach/api/v1/contacts';
-
   void updateAuth(AuthProvider? auth) {
     _auth = auth;
     if (_auth?.accessToken != null && _contacts.isEmpty) {
@@ -31,7 +34,7 @@ class ContactProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> fetchContacts({bool isRetry = false}) async {
+  Future<void> fetchContacts() async {
     final token = _auth?.accessToken;
     if (token == null) return;
 
@@ -39,23 +42,11 @@ class ContactProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final response = await http.get(
-        Uri.parse('$_baseUrl/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
+      final response = await _api.get(Api.coachV1('contacts/'));
 
       if (response.statusCode == 200) {
-        final dynamic decodedData = jsonDecode(response.body);
-        final List<dynamic> data = (decodedData is Map) ? (decodedData["results"] ?? decodedData["items"] ?? []) : decodedData;
+        final List<dynamic> data = parseEnvelope(response.body);
         _contacts = data.map((item) => Contact.fromMap(item)).toList();
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await fetchContacts(isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error fetching contacts: $e');
@@ -66,20 +57,12 @@ class ContactProvider extends ChangeNotifier {
   }
 
   Future<bool> addContact(Contact contact) async {
-    return _addContactInternal(contact, isRetry: false);
-  }
-
-  Future<bool> _addContactInternal(Contact contact, {required bool isRetry}) async {
     final token = _auth?.accessToken;
     if (token == null) return false;
 
     try {
-      final response = await http.post(
-        Uri.parse('$_baseUrl/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final response = await _api.post(
+        Api.coachV1('contacts/'),
         body: contact.toJson(),
       );
 
@@ -88,11 +71,6 @@ class ContactProvider extends ChangeNotifier {
         _contacts.add(newContact);
         notifyListeners();
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _addContactInternal(contact, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error adding contact: $e');
@@ -101,20 +79,12 @@ class ContactProvider extends ChangeNotifier {
   }
 
   Future<bool> updateContact(Contact contact) async {
-    return _updateContactInternal(contact, isRetry: false);
-  }
-
-  Future<bool> _updateContactInternal(Contact contact, {required bool isRetry}) async {
     final token = _auth?.accessToken;
     if (token == null) return false;
 
     try {
-      final response = await http.put(
-        Uri.parse('$_baseUrl/${contact.id}/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      final response = await _api.put(
+        Api.coachV1('contacts/${contact.id}/'),
         body: contact.toJson(),
       );
 
@@ -126,11 +96,6 @@ class ContactProvider extends ChangeNotifier {
           notifyListeners();
         }
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _updateContactInternal(contact, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error updating contact: $e');
@@ -139,31 +104,16 @@ class ContactProvider extends ChangeNotifier {
   }
 
   Future<bool> deleteContact(String id) async {
-    return _deleteContactInternal(id, isRetry: false);
-  }
-
-  Future<bool> _deleteContactInternal(String id, {required bool isRetry}) async {
     final token = _auth?.accessToken;
     if (token == null) return false;
 
     try {
-      final response = await http.delete(
-        Uri.parse('$_baseUrl/$id/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
+      final response = await _api.delete(Api.coachV1('contacts/$id/'));
 
       if (response.statusCode == 204 || response.statusCode == 200) {
         _contacts.removeWhere((c) => c.id == id);
         notifyListeners();
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _deleteContactInternal(id, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error deleting contact: $e');
@@ -179,12 +129,14 @@ class ContactProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final response = await http.post(
-        Uri.parse('$_baseUrl/sync_google_contacts/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
+      // No transport-level 401 retry here: when Google is not connected the
+      // backend answers 401 with a connect_url body and today's code returns
+      // that without attempting a refresh (a failing refresh would log the
+      // user out). The plain-401 (expired token) refresh-and-retry below is
+      // preserved from the original implementation.
+      final response = await _api.post(
+        Api.coachV1('contacts/sync_google_contacts/'),
+        retryOn401: false,
       );
 
       if (response.statusCode == 200) {

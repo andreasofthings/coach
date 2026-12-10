@@ -1,9 +1,10 @@
 import 'dart:convert';
 import 'package:flutter/foundation.dart';
-import 'package:http/http.dart' as http;
 import 'package:sqflite/sqflite.dart';
 import 'package:path/path.dart';
 import '../models/workshop.dart';
+import '../services/api_client.dart';
+import '../services/api_endpoints.dart';
 import 'auth_provider.dart';
 
 enum WorkshopSort {
@@ -13,6 +14,10 @@ enum WorkshopSort {
 
 class WorkshopProvider extends ChangeNotifier {
   AuthProvider? _auth;
+  late final AuthedHttpClient _api = AuthedHttpClient(
+    accessToken: () => _auth?.accessToken,
+    refresh: () async => (await _auth?.refresh()) ?? false,
+  );
   List<Workshop> _allWorkshops = [];
   List<Workshop> _filteredWorkshops = [];
   bool _isLoading = false;
@@ -30,8 +35,6 @@ class WorkshopProvider extends ChangeNotifier {
   WorkshopStatus? get statusFilter => _statusFilter;
   LocationMode? get locationFilter => _locationFilter;
   WorkshopSort get currentSort => _currentSort;
-
-  String get _baseUrl => 'https://www.pramari.de/coach/api/v1/workshops';
 
   Future<void> updateAuth(AuthProvider? auth) async {
     _auth = auth;
@@ -94,7 +97,7 @@ class WorkshopProvider extends ChangeNotifier {
     }
   }
 
-  Future<void> fetchWorkshops({bool isRetry = false}) async {
+  Future<void> fetchWorkshops() async {
     final token = _auth?.accessToken;
     if (token == null) return;
 
@@ -102,25 +105,13 @@ class WorkshopProvider extends ChangeNotifier {
     notifyListeners();
 
     try {
-      final response = await http.get(
-        Uri.parse('$_baseUrl/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-      );
+      final response = await _api.get(Api.coachV1('workshops/'));
 
       if (response.statusCode == 200) {
-        final dynamic decodedData = jsonDecode(response.body);
-        final List<dynamic> data = (decodedData is Map) ? (decodedData["results"] ?? decodedData["items"] ?? []) : decodedData;
+        final List<dynamic> data = parseEnvelope(response.body);
         _allWorkshops = data.map((item) => Workshop.fromJson(item)).toList();
         await _saveToLocal();
         _applyFiltersAndSort();
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await fetchWorkshops(isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error fetching workshops: $e');
@@ -131,109 +122,72 @@ class WorkshopProvider extends ChangeNotifier {
   }
 
   Future<bool> addWorkshop(Workshop workshop) async {
-    return _addWorkshopInternal(workshop, isRetry: false);
-  }
+    // Optimistic update. Happens before the token guard: without a token the
+    // temp workshop stays in the list until a later successful fetch replaces
+    // it (pre-existing behavior, preserved deliberately).
+    final tempId = DateTime.now().millisecondsSinceEpoch.toString();
+    final tempWorkshop = Workshop(
+      id: tempId,
+      title: workshop.title,
+      locationMode: workshop.locationMode,
+      workshopType: workshop.workshopType,
+      status: workshop.status,
+      date: workshop.date,
+      durationValue: workshop.durationValue,
+      durationUnit: workshop.durationUnit,
+      participantCount: workshop.participantCount,
+    );
 
-  Future<bool> _addWorkshopInternal(Workshop workshop, {required bool isRetry}) async {
-    // Optimistic update
-    Workshop? tempWorkshop;
-    if (!isRetry) {
-        final tempId = DateTime.now().millisecondsSinceEpoch.toString();
-        tempWorkshop = Workshop(
-          id: tempId,
-          title: workshop.title,
-          locationMode: workshop.locationMode,
-          workshopType: workshop.workshopType,
-          status: workshop.status,
-          date: workshop.date,
-          durationValue: workshop.durationValue,
-          durationUnit: workshop.durationUnit,
-          participantCount: workshop.participantCount,
-        );
-
-        _allWorkshops.add(tempWorkshop);
-        _applyFiltersAndSort();
-    }
+    _allWorkshops.add(tempWorkshop);
+    _applyFiltersAndSort();
 
     final token = _auth?.accessToken;
     if (token == null) return false;
 
     try {
-      final response = await http.post(
-        Uri.parse('$_baseUrl/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-          'Content-Type': 'application/json',
-        },
-        body: jsonEncode(workshop.toJson()..remove('id')),
+      final response = await _api.post(
+        Api.coachV1('workshops/'),
+        body: workshop.toJson()..remove('id'),
       );
 
       if (response.statusCode == 201) {
         // Update with actual ID from server
         final newWorkshop = Workshop.fromJson(jsonDecode(response.body));
-        if (tempWorkshop != null) {
-            _allWorkshops.remove(tempWorkshop);
-        } else {
-            // Find the optimistic one by some criteria if we lost the reference?
-            // Better to keep it.
-        }
+        _allWorkshops.remove(tempWorkshop);
         _allWorkshops.add(newWorkshop);
         await _saveToLocal();
         _applyFiltersAndSort();
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _addWorkshopInternal(workshop, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error adding workshop: $e');
     }
 
-    // Revert on failure if not retry and failed finally
-    if (tempWorkshop != null) {
-        _allWorkshops.remove(tempWorkshop);
-        _applyFiltersAndSort();
-    }
+    // Revert on failure
+    _allWorkshops.remove(tempWorkshop);
+    _applyFiltersAndSort();
 
     return false;
   }
 
   Future<bool> deleteWorkshop(String id) async {
-    return _deleteWorkshopInternal(id, isRetry: false);
-  }
-
-  Future<bool> _deleteWorkshopInternal(String id, {required bool isRetry}) async {
     final originalWorkshops = List<Workshop>.from(_allWorkshops);
 
-    if (!isRetry) {
-        _allWorkshops.removeWhere((w) => w.id == id);
-        _applyFiltersAndSort();
-    }
+    _allWorkshops.removeWhere((w) => w.id == id);
+    _applyFiltersAndSort();
 
     final token = _auth?.accessToken;
     if (token == null) {
-       await _saveToLocal();
-       return true; // Offline delete
+      await _saveToLocal();
+      return true; // Offline delete
     }
 
     try {
-      final response = await http.delete(
-        Uri.parse('$_baseUrl/$id/'),
-        headers: {
-          'Authorization': 'Bearer $token',
-        },
-      );
+      final response = await _api.delete(Api.coachV1('workshops/$id/'));
 
       if (response.statusCode == 204) {
         await _saveToLocal();
         return true;
-      } else if (response.statusCode == 401 && !isRetry) {
-        final refreshed = await _auth?.refresh() ?? false;
-        if (refreshed) {
-          return await _deleteWorkshopInternal(id, isRetry: true);
-        }
       }
     } catch (e) {
       debugPrint('Error deleting workshop: $e');
@@ -241,8 +195,8 @@ class WorkshopProvider extends ChangeNotifier {
 
     // If it's a temp ID (not on server yet), we just delete it locally
     if (id.length > 10 && int.tryParse(id) != null) {
-        await _saveToLocal();
-        return true;
+      await _saveToLocal();
+      return true;
     }
 
     // Revert on failure
