@@ -121,7 +121,7 @@ class ContactProvider extends ChangeNotifier {
     return false;
   }
 
-  Future<SyncResult> syncGoogleContacts({bool isRetry = false}) async {
+  Future<SyncResult> syncGoogleContacts() async {
     final token = _auth?.accessToken;
     if (token == null) return SyncResult(success: false, error: 'No access token');
 
@@ -130,19 +130,26 @@ class ContactProvider extends ChangeNotifier {
 
     try {
       // No transport-level 401 retry here: when Google is not connected the
-      // backend answers 401 with a connect_url body and today's code returns
-      // that without attempting a refresh (a failing refresh would log the
-      // user out). The plain-401 (expired token) refresh-and-retry below is
-      // preserved from the original implementation.
-      final response = await _api.post(
-        Api.coachV1('contacts/sync_google_contacts/'),
-        retryOn401: false,
-      );
+      // backend answers 401 with a connect_url body and that is returned
+      // without attempting a refresh (a failing refresh would log the user
+      // out). A plain 401 (expired token) is refreshed and retried once
+      // below, as in the original implementation. Two attempts at most,
+      // each one handled the same way.
+      for (var attempt = 0; ; attempt++) {
+        final response = await _api.post(
+          Api.coachV1('contacts/sync_google_contacts/'),
+          retryOn401: false,
+        );
 
-      if (response.statusCode == 200) {
-        await fetchContacts();
-        return SyncResult(success: true);
-      } else if (response.statusCode == 401) {
+        if (response.statusCode == 200) {
+          await fetchContacts();
+          return SyncResult(success: true);
+        }
+
+        if (response.statusCode != 401) {
+          return SyncResult(success: false, error: 'Sync failed: ${response.statusCode}');
+        }
+
         final body = jsonDecode(response.body);
         if (body is Map && body.containsKey('connect_url')) {
           return SyncResult(
@@ -151,14 +158,10 @@ class ContactProvider extends ChangeNotifier {
           );
         }
 
-        if (!isRetry) {
-          final refreshed = await _auth?.refresh() ?? false;
-          if (refreshed) {
-            return await syncGoogleContacts(isRetry: true);
-          }
+        if (attempt > 0 || !await (_auth?.refresh() ?? false)) {
+          return SyncResult(success: false, error: 'Sync failed: ${response.statusCode}');
         }
       }
-      return SyncResult(success: false, error: 'Sync failed: ${response.statusCode}');
     } catch (e) {
       debugPrint('Error syncing google contacts: $e');
       return SyncResult(success: false, error: e.toString());

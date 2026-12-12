@@ -61,7 +61,10 @@ class AuthedHttpClient {
           'AuthedHttpClient used without an access token for $method $url');
     }
 
-    final response = await _inner.send(_request(method, url, token, body));
+    // `Client.send` yields a StreamedResponse; the body is buffered so callers
+    // get a plain Response with a readable `body`.
+    final response =
+        await http.Response.fromStream(await _inner.send(_request(method, url, token, body)));
     if (response.statusCode != 401 || !retryOn401) {
       return response;
     }
@@ -75,7 +78,8 @@ class AuthedHttpClient {
     if (newToken == null || newToken.isEmpty) {
       return response;
     }
-    return _inner.send(_request(method, url, newToken, body));
+    return http.Response.fromStream(
+        await _inner.send(_request(method, url, newToken, body)));
   }
 
   http.Request _request(String method, Uri url, String token, Object? body) {

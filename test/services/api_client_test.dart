@@ -78,9 +78,15 @@ void main() {
     test('returns the original 401 when refresh succeeds but no token is available',
         () async {
       var requests = 0;
+      // A token is present for the first request and disappears after the
+      // refresh; starting without one is the missing-token case instead.
+      String? token = 'stale';
       final client = AuthedHttpClient(
-        accessToken: () => null,
-        refresh: () async => true,
+        accessToken: () => token,
+        refresh: () async {
+          token = null;
+          return true;
+        },
         inner: MockClient((request) async {
           requests++;
           return http.Response('expired', 401);
