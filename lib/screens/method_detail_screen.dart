@@ -1,5 +1,5 @@
 import 'package:flutter/material.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import '../l10n/app_localizations.dart';
 import '../models/method.dart';
 
 class MethodDetailScreen extends StatelessWidget {
@@ -208,7 +208,7 @@ class MethodDetailScreen extends StatelessWidget {
                 children: [
                   Icon(Icons.lightbulb, color: colorScheme.tertiaryContainer),
                   const SizedBox(width: 12),
-                  const Expanded(
+                  Expanded(
                     child: Column(
                       crossAxisAlignment: CrossAxisAlignment.start,
                       children: [

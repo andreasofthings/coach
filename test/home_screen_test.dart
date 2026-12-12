@@ -1,11 +1,16 @@
 import 'package:flutter/material.dart';
 import 'package:flutter_test/flutter_test.dart';
+import 'package:coach/l10n/app_localizations.dart';
 import 'package:coach/screens/home_screen.dart';
 
 void main() {
   testWidgets('HomeContent shows only Ready to Innovate card', (WidgetTester tester) async {
     await tester.pumpWidget(
       const MaterialApp(
+        // The screen reads its texts from the translations, which the app
+        // provides in main.dart. The test provides them the same way.
+        localizationsDelegates: AppLocalizations.localizationsDelegates,
+        supportedLocales: AppLocalizations.supportedLocales,
         home: Scaffold(
           body: HomeContent(),
         ),

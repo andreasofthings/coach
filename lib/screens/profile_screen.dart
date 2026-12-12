@@ -7,7 +7,7 @@ import '../providers/user_provider.dart';
 import '../providers/auth_provider.dart';
 import '../providers/contact_provider.dart';
 import '../models/user_profile.dart';
-import 'package:flutter_gen/gen_l10n/app_localizations.dart';
+import '../l10n/app_localizations.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
